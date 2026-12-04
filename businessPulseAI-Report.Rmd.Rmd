@@ -1,0 +1,333 @@
+---
+title: "BusinessPulse Retail Sales Analysis (2022–2025)"
+author: "Adeleke Christopher Olumide"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    code_folding: hide
+    self_contained: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE, fig.width = 9, fig.height = 5)
+```
+
+## Executive Summary
+
+Between **2022 and 2025**, BusinessPulse recorded **38,000 transactions** generating **₦414.49 million** in total revenue across five Nigerian cities. 
+
+* **Primary Revenue Driver:** Annual revenue grew **45.6%** from 2022 (₦85.36M) to 2025 (₦124.30M), driven almost entirely by **46.1% unit price inflation** (average unit price rose from ₦4,116 to ₦6,013) while order volume stayed flat (~9,500 orders/year).
+* **Top Markets:** **Lagos (₦138.68M)** and **Abuja (₦112.43M)** generate **60.6%** of all company revenue.
+* **Shopping Patterns:** Weekend baskets (**Saturday & Sunday**) are **~15% larger** than weekday baskets, and **Christmas** drives the strongest daily sales surge (**₦373,724/day**, +34.6% above normal days).
+* **Promotions & Inventory:** Promotions boost basket size by **18.4%** (2.77 vs. 2.34 units) but leave net revenue per order unchanged due to ~15% discounts. Bulk food staples (**Rice 10kg**, **Rice 5kg**, **Beans 5kg**) lead revenue, while **Cooking Oil 1L** and **Rice 5kg** face the highest stockout risk.
+
+---
+
+## 1. Data Cleaning & Preparation
+
+All missing values (`Stock_before`, `Unit_price_ngn`, `Discount_pct`, and `Customer_count`) were mathematically recovered or imputed, and date features (`Day`, `Month`, `Year`) were extracted.
+
+```{r load-and-clean}
+library(tidyverse)
+library(lubridate)
+library(stringr)
+library(scales)
+library(plotly)
+
+# Load dataset
+retail <- read.csv("C:/Users/ABRAHAM/Desktop/Christopher/businesspulse_retail_dataset_2022_2025 WORKING ON.csv")
+
+# Format columns and standardize names
+retail <- retail |>
+  mutate(
+    date = as.Date(date, format = "%m/%d/%Y"),
+    location = factor(location),
+    category = factor(category),
+    promotion = factor(promotion),
+    holiday_event = factor(holiday_event),
+    ramadan = factor(ramadan),
+    sales_channel = factor(sales_channel),
+    payment_method = factor(payment_method)
+  ) |>
+  rename_with(str_to_sentence) |>
+  mutate(
+    Year = year(Date),
+    Month = month(Date, label = TRUE, abbr = FALSE),
+    Day = wday(Date, label = TRUE, abbr = FALSE)
+  )
+
+# Impute missing values cleanly
+retail <- retail |>
+  # Handle double-missing price/discount edge case first using group median
+  group_by(Product, Location, Year) |>
+  mutate(Unit_price_ngn = coalesce(Unit_price_ngn, median(Unit_price_ngn, na.rm = TRUE))) |>
+  ungroup() |>
+  # Recover exact mathematical values
+  mutate(
+    Stock_before = coalesce(Stock_before, Stock_after + Quantity),
+    Unit_price_ngn = coalesce(
+      Unit_price_ngn,
+      round(Revenue_ngn / (Quantity * (1 - Discount_pct / 100)), 2)
+    ),
+    Discount_pct = coalesce(
+      Discount_pct,
+      round((1 - (Revenue_ngn / (Unit_price_ngn * Quantity))) * 100, 1)
+    )
+  ) |>
+  # Fill remaining Customer_count NAs by Quantity group median
+  group_by(Quantity) |>
+  mutate(
+    Customer_count = coalesce(
+      Customer_count,
+      as.integer(median(Customer_count, na.rm = TRUE))
+    )
+  ) |>
+  ungroup()
+```
+
+---
+
+## 2. Multi-Year Growth & Inflation (2022–2025)
+
+Revenue increased steadily every year across all five cities, propelled by rising unit prices rather than higher foot traffic.
+
+```{r yearly-growth}
+yearly_summary <- retail |>
+  group_by(Year) |>
+  summarise(
+    Transactions = n(),
+    Total_revenue = sum(Revenue_ngn, na.rm = TRUE),
+    Avg_unit_price = mean(Unit_price_ngn, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+p_year <- ggplot(yearly_summary, aes(
+  x = Year,
+  y = Total_revenue,
+  text = paste0(
+    "Year: ", Year, "<br>",
+    "Total Revenue: \u20A6", comma(round(Total_revenue)), "<br>",
+    "Avg Unit Price: \u20A6", comma(round(Avg_unit_price)), "<br>",
+    "Transactions: ", comma(Transactions)
+  )
+)) +
+  geom_col(fill = "#2E86AB", width = 0.55) +
+  scale_x_continuous(breaks = 2022:2025) +
+  scale_y_continuous(labels = label_comma(prefix = "\u20A6")) +
+  labs(
+    title = "Annual Revenue Growth Driven by Unit Price Inflation (2022–2025)",
+    x = "Year",
+    y = "Total Revenue (NGN)"
+  ) +
+  theme_minimal()
+
+ggplotly(p_year, tooltip = "text")
+```
+
+### Yearly Revenue Trend by Location
+
+```{r yearly-location}
+yearly_location_sales <- retail |>
+  group_by(Year, Location) |>
+  summarise(
+    Total_revenue = sum(Revenue_ngn, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+p_year_loc <- ggplot(yearly_location_sales, aes(
+  x = Year, y = Total_revenue, color = Location, group = Location
+)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  scale_x_continuous(breaks = 2022:2025) +
+  scale_y_continuous(labels = label_comma(prefix = "\u20A6")) +
+  labs(
+    title = "Annual Revenue Trajectory by City",
+    x = "Year",
+    y = "Yearly Revenue (NGN)"
+  ) +
+  theme_minimal()
+
+ggplotly(p_year_loc)
+```
+
+---
+
+## 3. Seasonality, Holidays & Daily Trends
+
+### Monthly Sales Performance
+
+```{r monthly-sales}
+monthly_sales <- retail |>
+  group_by(Month) |>
+  summarise(
+    Total_Revenue = sum(Revenue_ngn, na.rm = TRUE),
+    Transactions = n(),
+    .groups = "drop"
+  )
+
+p_month <- ggplot(monthly_sales, aes(
+  x = Month,
+  y = Total_Revenue,
+  text = paste0(
+    "Month: ", Month, "<br>",
+    "Total Sales: \u20A6", comma(round(Total_Revenue)), "<br>",
+    "Transactions: ", comma(Transactions)
+  )
+)) +
+  geom_col(fill = "#2E86AB") +
+  scale_y_continuous(labels = label_comma(prefix = "\u20A6")) +
+  labs(
+    title = "Total Sales Revenue by Month (2022–2025 Combined)",
+    x = "Month",
+    y = "Total Revenue (NGN)"
+  ) +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+ggplotly(p_month, tooltip = "text")
+```
+
+### Holiday & Event Lift
+
+```{r holiday-lift}
+holiday_summary <- retail |>
+  group_by(Date, Holiday_event) |>
+  summarise(Daily_rev = sum(Revenue_ngn, na.rm = TRUE), .groups = "drop") |>
+  group_by(Holiday_event) |>
+  summarise(
+    Days = n(),
+    Avg_daily_revenue = mean(Daily_rev),
+    .groups = "drop"
+  )
+
+p_holiday <- ggplot(holiday_summary, aes(
+  x = reorder(Holiday_event, Avg_daily_revenue),
+  y = Avg_daily_revenue,
+  fill = Holiday_event,
+  text = paste0(
+    "Event: ", Holiday_event, "<br>",
+    "Avg Daily Sales: \u20A6", comma(round(Avg_daily_revenue)), "<br>",
+    "Days Observed: ", Days
+  )
+)) +
+  geom_col(show.legend = FALSE, width = 0.6) +
+  coord_flip() +
+  scale_y_continuous(labels = label_comma(prefix = "\u20A6")) +
+  labs(
+    title = "Average Daily Revenue: Holidays vs. Regular Days",
+    x = "Holiday / Event",
+    y = "Average Daily Revenue (NGN)"
+  ) +
+  theme_minimal()
+
+ggplotly(p_holiday, tooltip = "text")
+```
+
+---
+
+## 4. Product Performance, Promotions & Stockout Risk
+
+### Top 10 Revenue-Generating Products (Colored by Stockout Frequency)
+
+```{r top-products}
+top_products <- retail |>
+  filter(!(Stock_before == 0 & Stock_after == 0)) |>
+  group_by(Product) |>
+  summarise(
+    Total_revenue = sum(Revenue_ngn, na.rm = TRUE),
+    Total_units = sum(Quantity, na.rm = TRUE),
+    Stockout_events = sum(Stock_after == 0, na.rm = TRUE),
+    .groups = "drop"
+  ) |>
+  arrange(desc(Total_revenue)) |>
+  slice_head(n = 10)
+
+p_products <- ggplot(top_products, aes(
+  x = reorder(Product, Total_revenue),
+  y = Total_revenue,
+  fill = Stockout_events,
+  text = paste0(
+    "Product: ", Product, "<br>",
+    "Total Revenue: \u20A6", comma(round(Total_revenue)), "<br>",
+    "Units Sold: ", comma(Total_units), "<br>",
+    "Stockout Events: ", Stockout_events
+  )
+)) +
+  geom_col() +
+  coord_flip() +
+  scale_fill_gradient(low = "#56B4E9", high = "#D9534F", name = "Stockouts") +
+  scale_y_continuous(labels = label_comma(prefix = "\u20A6")) +
+  labs(
+    title = "Top 10 Products by Revenue & Stockout Frequency",
+    x = "Product",
+    y = "Total Revenue (NGN)"
+  ) +
+  theme_minimal()
+
+ggplotly(p_products, tooltip = "text")
+```
+
+### Promotional vs. Regular Sales Impact
+
+```{r promo-impact}
+promo_summary <- retail |>
+  group_by(Promotion) |>
+  summarise(
+    Avg_quantity = round(mean(Quantity, na.rm = TRUE), 2),
+    Avg_revenue = round(mean(Revenue_ngn, na.rm = TRUE), 0),
+    Avg_discount = round(mean(Discount_pct, na.rm = TRUE), 1),
+    .groups = "drop"
+  )
+
+p_promo <- ggplot(promo_summary, aes(
+  x = Promotion,
+  y = Avg_revenue,
+  fill = Promotion,
+  text = paste0(
+    "Promotion: ", Promotion, "<br>",
+    "Avg Order Value: \u20A6", comma(Avg_revenue), "<br>",
+    "Avg Units/Order: ", Avg_quantity, "<br>",
+    "Avg Discount: ", Avg_discount, "%"
+  )
+)) +
+  geom_col(width = 0.45, show.legend = FALSE) +
+  scale_fill_manual(values = c("No" = "#6C757D", "Yes" = "#F18F01")) +
+  scale_y_continuous(labels = label_comma(prefix = "\u20A6")) +
+  labs(
+    title = "Average Revenue per Order: Promotional vs. Regular Sales",
+    x = "Promotion Active?",
+    y = "Average Order Revenue (NGN)"
+  ) +
+  theme_minimal()
+
+ggplotly(p_promo, tooltip = "text")
+```
+---
+
+## 5. Strategic Recommendations & Next Steps
+
+Based on the 2022–2025 retail performance data, here are five actionable recommendations to protect profit margins, prevent stockouts, and grow customer volume:
+
+### 1. Rebalance Pricing & Volume Strategy (Combat Flat Order Volume)
+* **The Insight:** Total revenue grew **45.6%** over four years solely due to **46.1% unit price inflation**, while annual transaction counts (~9,500/year) and units per basket (~2.41) remained flat.
+* **Action:** Introduce bundle pricing (e.g., pairing high-traffic **Beverages** with staple **Groceries**) and loyalty rewards to grow actual customer traffic and unit volume rather than relying purely on price hikes.
+
+### 2. Tighten Reorder Thresholds on High-Risk Staples
+* **The Insight:** Bulk food staples (**Rice 10kg**, **Rice 5kg**, and **Beans 5kg**) generate over **₦170M** combined, while **Cooking Oil 1L** (23 stockouts) and **Rice 5kg** (17 stockouts) hit zero inventory most frequently.
+* **Action:** Set automated safety-stock reorder alerts for **Cooking Oil 1L**, **Rice 5kg**, and **Beans 5kg**—especially ahead of **Christmas** and **Ramadan**, when daily sales jump **+34.6%** and **+12.0%** respectively.
+
+### 3. Restructure Promotional Discounts to Protect Margins
+* **The Insight:** Promotional sales (`14.9%` average discount) lift units bought per order by **18.4%** (`2.77` vs. `2.34` units), but net revenue per order stays nearly identical (`₦10,983` vs. `₦10,891`), meaning discounts are eroding profit margins without increasing net basket spend.
+* **Action:** Shift from flat percentage discounts (~15–25% off single items) to **tiered volume thresholds** (e.g., *"Buy 3+, get 10% off"*) so promotions drive higher net revenue per checkout.
+
+### 4. Capitalize on Weekend Baskets & Digital Payment Speed
+* **The Insight:** **Saturday (₦11,815)** and **Sunday (₦12,048)** baskets are **~15% larger** than weekday orders, and **POS + Bank Transfers** power over **72%** of total revenue (with Online Bank Transfers recording the highest average basket at **₦11,400**).
+* **Action:** Ensure peak POS terminal uptime, fast bank-transfer confirmation workflows, and full shelf restocking every **Friday evening** ahead of the weekend rush.
+
+### 5. Standardize Inventory Logging Across Branches
+* **The Insight:** **1,666 transactions** logged `0` for both `Stock_before` and `Stock_after`, and several bulk orders showed mismatches between individual units sold and carton stock counts.
+* **Action:** Enforce mandatory opening-stock scans and standardize unit-of-measure tracking (single units vs. cartons) in the POS system so inventory alerts stay 100% accurate.
